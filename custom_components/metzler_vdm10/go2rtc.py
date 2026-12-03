@@ -60,10 +60,8 @@ _AUDIO_BOOST = "volume=8"
 
 def _ffmpeg_source(identifier: str) -> str:
     """the ffmpeg opus mirror: HA's mirror args plus the volume boost."""
-    return (
-        f"ffmpeg:{identifier}#audio=opus#query=log_level=debug"
-        f"#raw=-af#raw={_AUDIO_BOOST}"
-    )
+    return f"ffmpeg:{identifier}#audio=opus#query=log_level=debug#raw=-af#raw={_AUDIO_BOOST}"
+
 
 # stream identifier -> isapi producer url, for streams whose backchannel must
 # survive HA's own producer rewrites (see _patch_streams_add)
