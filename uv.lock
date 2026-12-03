@@ -2784,14 +2784,14 @@ tools = [{ name = "complexipy", specifier = ">=4.2,<5" }]
 
 [[package]]
 name = "vdm10-python"
-version = "0.1.6"
+version = "0.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3f/76/a290f20d1e87dc9fbda47d61f55881502bd6a85aafb41b67ec9773cc0920/vdm10_python-0.1.6.tar.gz", hash = "sha256:d0892d23a6c61c5e39ca742230941f58418e6100b41d5d6cca79a33fd7a9e3c0", size = 75850, upload-time = "2026-11-30T18:24:39.633Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/fd/6a5b9c472b1e2c5fe33fd75a1651652fa09d255a8852d4b7eab92bbedb81/vdm10_python-0.1.7.tar.gz", hash = "sha256:a6d472921acdf0a90d85bdbaf596f2d668733ad700377f57bdf5409eca29cb7b", size = 75980, upload-time = "2026-12-03T12:18:08.542Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/61/be6f221e281dbbb0226c53e034271ffbe2ae9469b4d473f4fbac0b2b4e0c/vdm10_python-0.1.6-py3-none-any.whl", hash = "sha256:e6bb725895566a982c80e1c50763ea689eec00cd9a5c2cc48fb9b285922782c3", size = 88671, upload-time = "2026-11-30T18:24:38.501Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/11/8a61d7dc12934cc90b9863658f81001fe0207b0bcf9e46c88f7669c42c78/vdm10_python-0.1.7-py3-none-any.whl", hash = "sha256:14e8c1ed2c276213ff2fffee5ec2fd08f4bd655b0a47e3987921d50b9dc525c7", size = 88781, upload-time = "2026-12-03T12:18:07.459Z" },
 ]
 
 [[package]]
