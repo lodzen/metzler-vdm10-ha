@@ -29,6 +29,8 @@ CONF_SIP_PASS = "sip_pass"
 CONF_SIP_TARGET = "sip_target"
 CONF_SIP_DOMAIN = "sip_domain"
 CONF_SIP_SRTP = "sip_srtp"
+CONF_SIP_FROM = "sip_from"  # display-name template on the provider From ({num}/{name})
+CONF_SIP_NAMES = "sip_names"  # "num=Name,..." map resolving {name} per calling station
 CONF_INBOUND_TARGET = "inbound_target"  # intercom extension rung when the SIP side calls us
 CONF_FRITZ_HOST = "fritz_host"
 CONF_FRITZ_PORT = "fritz_port"

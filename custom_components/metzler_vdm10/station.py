@@ -31,7 +31,9 @@ from .const import (
     CONF_RTSP_PORT,
     CONF_SERIAL,
     CONF_SIP_DOMAIN,
+    CONF_SIP_FROM,
     CONF_SIP_HOST,
+    CONF_SIP_NAMES,
     CONF_SIP_PASS,
     CONF_SIP_PORT,
     CONF_SIP_SRTP,
@@ -145,6 +147,12 @@ def _provider_argv(entry_data: dict) -> list[str]:
         ]
         if entry_data.get(CONF_SIP_TARGET):
             argv += ["--sip-target", entry_data[CONF_SIP_TARGET]]
+        # caller ID per station: {name} resolves via --sip-names, falling back
+        # to the station number - the linphone app displays it prominently
+        # (a foreign From USER is impossible: flexisip answers 403, verified
+        # live 2026-12-16). Benefits the fritz racing leg too - its display
+        # name is hardwired to the same names map.
+        argv += ["--sip-from", entry_data.get(CONF_SIP_FROM) or "{name}"]
         if entry_data.get(CONF_SIP_DOMAIN):
             argv += ["--sip-domain", entry_data[CONF_SIP_DOMAIN]]
         argv += ["--sip-srtp" if entry_data.get(CONF_SIP_SRTP, True) else "--no-sip-srtp"]
@@ -166,6 +174,8 @@ def _provider_argv(entry_data: dict) -> list[str]:
             argv += ["--fritz-call-button", entry_data[CONF_FRITZ_TARGET]]
     if argv:  # a trunk exists -> inbound SIP calls ring the intercom
         argv += ["--inbound-target", entry_data.get(CONF_INBOUND_TARGET) or _main_indoor_ext(entry_data)]
+        if entry_data.get(CONF_SIP_NAMES):  # display-name map feeds the fritz racing leg too
+            argv += ["--sip-names", entry_data[CONF_SIP_NAMES]]
     return argv
 
 

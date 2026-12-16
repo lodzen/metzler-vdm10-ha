@@ -306,6 +306,54 @@ def test_build_options_maps_provider_and_fritz():
     assert o.inbound_target == "10000000001"
 
 
+def test_build_options_defaults_sip_from_to_name_template():
+    from custom_components.metzler_vdm10.station import build_options
+
+    # provider configured, no explicit sip_from -> "{name}" so the provider leg
+    # shows the mapped station name (falling back to its number), matching the
+    # fritz racing leg's hardwired behaviour
+    o = build_options({**ENTRY_DATA, "listen_port": 5060, "rtsp_port": 8554, CONF_SIP_HOST: "pbx.lan"})
+    assert o.sip_from == "{name}"
+    assert not o.sip_names
+
+
+def test_build_options_passes_sip_from_and_names():
+    from custom_components.metzler_vdm10.station import build_options
+
+    o = build_options(
+        {
+            **ENTRY_DATA,
+            "listen_port": 5060,
+            "rtsp_port": 8554,
+            CONF_SIP_HOST: "pbx.lan",
+            "sip_from": "Door {name}",
+            "sip_names": "10010100000=Klingel,10000000001=Oben",
+        }
+    )
+    assert o.sip_from == "Door {name}"
+    assert o.sip_names == "10010100000=Klingel,10000000001=Oben"
+
+
+def test_build_options_names_reach_fritz_only_setups():
+    from custom_components.metzler_vdm10.station import build_options
+
+    # no provider, fritz trunk only: the names map still feeds the racing
+    # leg's display name - sip_from stays library-default (no provider leg)
+    o = build_options(
+        {
+            **ENTRY_DATA,
+            "listen_port": 5060,
+            "rtsp_port": 8554,
+            "fritz_host": "fritz.box",
+            "fritz_user": "620",
+            "fritz_pass": "fpw",
+            "sip_names": "10010100000=Klingel",
+        }
+    )
+    assert o.sip_names == "10010100000=Klingel"
+    assert o.sip_from == ""
+
+
 def test_build_options_no_provider_stays_ha_only():
     from custom_components.metzler_vdm10.station import build_options
 
