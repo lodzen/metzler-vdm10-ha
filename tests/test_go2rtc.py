@@ -1,4 +1,4 @@
-"""go2rtc stream registration: producers, isapi gating, preload."""
+"""go2rtc stream registration: producers, isapi gating, preload (public client only)."""
 
 import types
 
@@ -94,87 +94,22 @@ async def test_preload_off_by_default(hass, runtime, monkeypatch):
     assert prefs.preload_stream is False
 
 
-async def test_skips_isapi_when_scheme_missing(hass, runtime, monkeypatch):
-    """the embedded go2rtc does not load the isapi module - no isapi producer,
-    but a background recheck is armed in case a respawn lands it late"""
+async def test_skips_isapi_when_scheme_missing(hass, runtime, monkeypatch, caplog):
+    """the HA-managed go2rtc does not load the isapi module - the stream is
+    registered camera-only (ffmpeg mirror + rtsp) and the user is told that
+    talkback needs a self-hosted go2rtc build with isapi."""
     api = _FakeApi(schemes={"rtsp", "ffmpeg"})
     _rest_client(monkeypatch, api)
     hass.data["go2rtc"] = types.SimpleNamespace(url="http://localhost:11984", session=None)
     import custom_components.metzler_vdm10.go2rtc as g
 
-    scheduled = []
-    monkeypatch.setattr(g, "_schedule_isapi_retry", lambda *a: scheduled.append(a))
-    await g.async_configure(hass, runtime)
-    assert all(not s.startswith("isapi") for _, sources in api.added for s in sources)
-    assert len(scheduled) == 1
-
-
-async def test_isapi_recheck_rewrites_stream_when_module_lands(hass, runtime, monkeypatch):
-    """isapi absent at configure time but present a few seconds later (the
-    watchdog respawn finishing) - the recheck rewrites the stream with the
-    talkback producer."""
-    calls = {"n": 0}
-    api = _FakeApi(schemes={"rtsp", "ffmpeg"})
-    real_list = api.list
-
-    async def late_isapi():
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            return {"rtsp", "ffmpeg", "isapi"}
-        return await real_list()
-
-    api.schemes = types.SimpleNamespace(list=late_isapi)
-    _rest_client(monkeypatch, api)
-    hass.data["go2rtc"] = types.SimpleNamespace(url="http://localhost:11984", session=None)
-    import custom_components.metzler_vdm10.go2rtc as g
-
-    monkeypatch.setattr(g, "_ISAPI_RECHECK_INTERVAL", 0)
-    await g.async_configure(hass, runtime)
-    await hass.async_block_till_done()
-    name, sources = api.added[-1]
-    assert name == "metzler_vdm10_Q12345678_door_camera"
-    assert any(s.startswith("isapi://") for s in sources)
-
-
-async def test_streams_add_wrapper_reappends_isapi(hass, runtime, monkeypatch):
-    """go2rtc masks producer credentials ('***'), so HA's lazy
-    _update_stream_source rewrite always fires for credentialed cameras and
-    rewrites [rtsp, ffmpeg] - the Streams.add wrapper restores our canonical
-    [ffmpeg+boost, rtsp, isapi] order on every rewrite of our stream (rtsp
-    first would let pcm_mulaw win over opus, and HA's rewrite drops the
-    volume boost) and leaves other streams untouched."""
-    api = _FakeApi(schemes={"rtsp", "ffmpeg", "isapi"})
-    _rest_client(monkeypatch, api)
-    hass.data["go2rtc"] = types.SimpleNamespace(url="http://localhost:11984", session=None)
-    import custom_components.metzler_vdm10.go2rtc as g
-
-    await g.async_configure(hass, runtime)
-    name = "metzler_vdm10_Q12345678_door_camera"
-    isapi = g._ISAPI_STREAMS[name]
-
-    captured = []
-
-    class _Base:
-        async def request(self, method, path, params=None):
-            captured.append(params["src"])
-
-    import go2rtc_client.rest as _rest
-
-    client = _rest._StreamClient(_Base())
-    # HA's rewrite passes its plain ffmpeg mirror - the wrapper must
-    # substitute ours (volume boost) and keep canonical order
-    await client.add(name, ["rtsp://u:p@door/ch", f"ffmpeg:{name}#audio=opus"])
-    assert captured[-1] == [
-        f"ffmpeg:{name}#audio=opus#query=log_level=debug#raw=-af#raw=volume=8",
-        "rtsp://u:p@door/ch",
-        isapi,
-    ]
-    await client.add("other_stream", ["rtsp://x"])
-    assert captured[-1] == ["rtsp://x"]
-
-    g.forget_stream(runtime)
-    await client.add(name, ["rtsp://u:p@door/ch"])
-    assert captured[-1] == ["rtsp://u:p@door/ch"]
+    with caplog.at_level("WARNING"):
+        await g.async_configure(hass, runtime)
+    _name, sources = api.added[0]
+    assert not any(s.startswith("isapi") for s in sources)
+    assert sources[0].startswith("ffmpeg:")  # opus mirror + volume boost stay
+    assert any(s.startswith("rtsp://") for s in sources)
+    assert "no isapi module" in caplog.text
 
 
 async def test_no_go2rtc_is_a_noop(hass, runtime, monkeypatch):
@@ -186,9 +121,8 @@ async def test_no_go2rtc_is_a_noop(hass, runtime, monkeypatch):
 
 
 async def test_api_failure_is_swallowed(hass, runtime, monkeypatch):
-    """go2rtc up but the API not listening yet - the exception is swallowed
-    and the background isapi watcher is armed so the backchannel can still
-    land once the process is reachable."""
+    """go2rtc up but the API not listening yet - the exception is swallowed;
+    HA's own lazy producer write then leaves the stream camera-only."""
 
     class _Boom:
         async def list(self):
@@ -199,8 +133,5 @@ async def test_api_failure_is_swallowed(hass, runtime, monkeypatch):
     hass.data["go2rtc"] = types.SimpleNamespace(url="http://localhost:11984", session=None)
     import custom_components.metzler_vdm10.go2rtc as g
 
-    scheduled = []
-    monkeypatch.setattr(g, "_schedule_isapi_retry", lambda *a: scheduled.append(a))
     monkeypatch.setattr(g, "_SCHEMES_RETRY_ATTEMPTS", 1)
     await g.async_configure(hass, runtime)  # must not raise
-    assert len(scheduled) == 1

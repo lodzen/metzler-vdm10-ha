@@ -14,7 +14,7 @@ your HA instance as a room station on the VDM10 SIP registrar.
 - `camera.*_door` — live view of the outdoor station, **pull-on-demand only**
 - `button.*_answer_call` / `button.*_hang_up` — explicit call control
 - `binary_sensor.*_intercom_registration` — registration state of the intercom registrar (plus per-trunk sensors for provider/Fritz!Box)
-- Two-way audio via go2rtc/ISAPI — microphone **muted by default**
+- Two-way audio via a self-hosted go2rtc/ISAPI — microphone **muted by default**
 - Optional SIP provider / Fritz!Box trunk — the door call rings HA *and* your app/fritzfon; first answer wins
 - LAN auto-discovery for the outdoor station (SADP) and the main indoor (registrar fingerprint)
 
@@ -87,8 +87,8 @@ HA-only answering.
 | `button.*_unlock_door` | ISAPI door opener pulse on the outdoor station |
 | `button.*_reboot_door_station` | ISAPI reboot of the outdoor station |
 | `metzler_vdm10.answer_call` / `metzler_vdm10.hangup_call` | services equivalent to the buttons |
-| `event.*_doorbell` | `press` edge per ring, deduped by Call-ID — the Alexa announcement trigger |
-| `metzler_vdm10.simulate_doorbell_press` | fires a synthetic press through the same code path — verifies the full Alexa chain without walking to the door |
+| `event.*_doorbell` | `press` edge per ring, deduped by Call-ID — expose to Alexa for doorbell announcements |
+| `metzler_vdm10.simulate_doorbell_press` | fires a synthetic press through the same code path — verifies the doorbell chain without walking to the door |
 | `metzler_vdm10_ring` | bus event `{caller, call_id, door}` |
 | `metzler_vdm10_answered` | bus event `{call_id, by: "ha" \| "other"}` |
 | `metzler_vdm10_call_ended` | bus event `{call_id, reason}` — `answered_elsewhere` is **best-effort** (the registrar's forked-leg CANCEL is identical for answer-elsewhere and caller-timeout) |
@@ -104,9 +104,23 @@ during a ring does **not** answer the call.
 ## Two-way audio (go2rtc + ISAPI)
 
 The camera declares `two_way_audio` (HA 2026.11 preview feature) — it resolves
-when a WebRTC stream provider is present and the Labs flag is on. You need:
+when a WebRTC stream provider is present and the Labs flag is on. On startup
+the integration registers the door stream on whichever go2rtc instance HA is
+connected to, through the public go2rtc API: the RTSP producer, an opus
+mirror with a volume boost (the door's mic feed is ~20 dB quieter than the
+intercom path), and — when the go2rtc build supports it — the ISAPI
+backchannel producer.
 
-- the standalone **go2rtc** add-on with a stream merging video + ISAPI backchannel:
+**Talkback requires a self-hosted go2rtc build with the `isapi` module.** The
+go2rtc instance managed by Home Assistant does not load it, so there the
+stream runs camera-only (you still get the volume-boosted opus audio — just
+no microphone path). For full two-way audio:
+
+- run a go2rtc build that includes `isapi` (e.g. the upstream
+  [go2rtc](https://github.com/AlexxIT/go2rtc) binary or the community add-on,
+  not the HA-embedded instance) and point HA at it via `go2rtc: url:` — the
+  integration registers the stream there automatically, or configure it
+  manually:
 
   ```yaml
   streams:
@@ -115,53 +129,49 @@ when a WebRTC stream provider is present and the Labs flag is on. You need:
       - isapi://<door_user>:<door_pass>@<door_host>:80/
   ```
 
-- HA Labs WebRTC preview enabled + HTTPS frontend
+- enable the HA Labs WebRTC two-way-audio preview + use an HTTPS frontend
 
 go2rtc opens the door's audio channel only while the talk control is held —
 that enforces **muted-by-default** on the primary path. If the door rejects
 ISAPI audio while a SIP call is established, the fallback is the library's
 RTSP `Require: …backchannel` path (tracked as T032/T039 — hardware gate).
 
-## Alexa — one video-doorbell device
+> Runtime-registered streams do not survive a go2rtc restart — after one,
+> the stream degrades to the camera-only default until the integration is
+> reloaded. Upstream work to make multi-source cameras a first-class core
+> concept is tracked in
+> [home-assistant/architecture#1573](https://github.com/home-assistant/architecture/discussions/1573).
 
-Amazon only plays video on a doorbell press when a **single** endpoint carries
-`Alexa.DoorbellEventSource`, a camera stream interface and
-`displayCategories: ["CAMERA", "DOORBELL"]`. Home Assistant never produces
-that natively, so the integration patches it in itself: the door camera is
-auto-detected (via its `*_door_camera` unique ID) and discovered with both
-categories plus the doorbell interface — the same shape Scrypted announces.
-A press on the internal `event.*_doorbell` entity is delivered under the
-**camera's** endpoint ID, so the announcement and the video arrive on one
-Alexa device.
+## Alexa — doorbell announcements
 
-User steps (the only manual part):
+The `event.*_doorbell` entity is a standard Home Assistant doorbell event:
+expose it to Alexa and Echo devices announce doorbell presses natively.
 
-1. **Expose the camera** to Alexa. YAML skill: `camera` in
-   `alexa.smart_home.filter.include_domains`. The `event.*_doorbell` entity
-   must stay **unexposed** — do not include it; the press is forwarded
-   internally. (`entity_config.display_categories` is *not* needed — the
-   `[CAMERA, DOORBELL]` pair is forced for our camera automatically.)
-2. Restart HA, then run **"Alexa, discover devices"** (or Alexa app →
-   *Add device → Other → Discover*). The camera appears as one doorbell
-   device named after the camera entity.
+1. **Expose the event entity** to Alexa. YAML skill: `event` in
+   `alexa.smart_home.filter.include_domains` (or expose it in the Nabu Casa
+   cloud settings).
+2. Restart HA, then run **"Alexa, discover devices"**.
 3. In the Alexa app enable **doorbell announcements** on that device for the
-   Echo devices that should react (device settings → Announcement).
+   Echo devices that should react.
 4. Verify without the physical button:
-   `Developer tools → Actions → metzler_vdm10.simulate_doorbell_press` — the Echo
-   should announce and an Echo Show should pop the stream. Debug lines
-   (`custom_components.metzler_vdm10: debug`) show each stage, e.g.
-   `doorbell press event.…_doorbell -> camera.…_door_camera (direct)`.
+   `Developer tools → Actions → metzler_vdm10.simulate_doorbell_press`.
 
-WebRTC (`Alexa.RTCSessionController`) is what drives the live view on Echo
-Show — it requires the go2rtc WebRTC provider from the section above to be
-registered before discovery runs. If announcements arrive but no video opens,
-re-run discovery after confirming go2rtc serves the stream.
+**Limitation — no video on the announcement.** Amazon only plays video on a
+doorbell press when a *single* endpoint carries `Alexa.DoorbellEventSource`,
+a camera stream interface and `displayCategories: ["CAMERA", "DOORBELL"]`.
+Home Assistant cannot merge a doorbell event source into a camera endpoint
+yet, so the press is announced on the event entity's endpoint — audio only.
+For the live view, expose the camera as well: it is discovered with
+`Alexa.RTCSessionController` when a WebRTC provider (go2rtc) is registered
+before discovery runs.
 
-> **Nabu Casa note**: the direct press forwarding resolves the YAML
-> `AlexaConfig`/`SmartHomeView`. With a cloud-only setup the press falls back
-> to the listener path — expose `event.*_doorbell` in that case (you will see
-> a second, inert doorbell entry in the app; presses still route to the
-> camera endpoint).
+Upstream work to close this gap is in progress:
+
+- [home-assistant/architecture#1603](https://github.com/home-assistant/architecture/discussions/1603)
+  — merging doorbell events into camera endpoints
+- [home-assistant/core#200063](https://github.com/home-assistant/core/pull/200063)
+  — full-duplex audio advertisement for cameras with two-way audio (today
+  Alexa hardcodes half-duplex, so the Echo never opens its microphone)
 
 ## Development
 

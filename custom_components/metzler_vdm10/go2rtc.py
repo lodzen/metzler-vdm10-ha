@@ -2,35 +2,38 @@
 
 Talks to whatever go2rtc instance HA is connected to - the embedded one
 started by the ``go2rtc`` integration, or a self-hosted instance configured
-via ``go2rtc: url:`` - through the same ``Go2RtcRestClient`` HA uses. Runs
-as a background task because the go2rtc integration may finish setting up
+via ``go2rtc: url:`` - through the same public ``Go2RtcRestClient`` HA uses.
+Runs as a background task because the go2rtc integration may finish setting up
 after this entry; polling ``hass.data["go2rtc"]`` waits for it.
 
 What it configures on the camera stream (identifier matches
 ``get_camera_identifier``: ``<platform_domain>_<unique_id>``):
 
-- the RTSP producer plus HA's ffmpeg opus mirror, mirroring
+- the RTSP producer plus an ffmpeg opus mirror, mirroring
   ``go2rtc.WebRTCProvider._update_stream_source`` so a later WebRTC offer
   finds the stream already complete and does not re-add it. The mirror
   carries a ``volume`` boost: the door feeds its encoder ~20 dB quieter
   than the intercom (VoiceTalk) path - measured speech peaks -27 dB vs
   -3.5 dB over ISAPI - which sounds like silence on a WebRTC client
 - an ``isapi://`` producer when the go2rtc build supports the scheme -
-  that is the Hikvision two-way-audio backchannel (the embedded binary
-  does not load the isapi module, so this activates only on self-hosted
-  instances that do)
+  that is the Hikvision two-way-audio backchannel. The HA-managed instance
+  does not load the isapi module, so talkback over go2rtc is only available
+  with a self-hosted go2rtc build that enables it (see the README)
 - ``preload`` on the stream when the ``preload_stream`` option is enabled,
   keeping the door RTSP connection hot so a WebRTC offer answers instantly
   instead of racing the cold-connect (default off - it costs a constant
   media pull in standby)
+
+Everything here is best-effort and uses only the public go2rtc REST API.
+Runtime-registered streams do not survive a go2rtc restart; HA re-adds its
+own camera producers lazily on the next WebRTC offer, so a restart degrades
+the stream to the camera-only default until this integration is reloaded.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
-from pathlib import Path
 from urllib.parse import quote
 
 from homeassistant.core import HomeAssistant
@@ -63,55 +66,6 @@ def _ffmpeg_source(identifier: str) -> str:
     return f"ffmpeg:{identifier}#audio=opus#query=log_level=debug#raw=-af#raw={_AUDIO_BOOST}"
 
 
-# stream identifier -> isapi producer url, for streams whose backchannel must
-# survive HA's own producer rewrites (see _patch_streams_add)
-_ISAPI_STREAMS: dict[str, str] = {}
-_STREAMS_ADD_PATCHED = False
-
-
-def _patch_streams_add() -> None:
-    """Repair our producer set + order on HA's own stream rewrites.
-
-    go2rtc's ``/api/streams`` masks credentials in producer urls (``***``), so
-    ``_update_stream_source``'s ``stream_source == producer.url`` check never
-    matches a credentialed camera - every WebRTC offer and go2rtc still then
-    rewrites the producers as plain ``[rtsp, ffmpeg]``. That drops the isapi
-    backchannel AND puts rtsp back first, so the pcm_mulaw codec wins over the
-    ffmpeg opus mirror even for consumers that offer opus first (Alexa does).
-    Wrapping ``_StreamClient.add`` restores ``[ffmpeg, rtsp, isapi]`` on every
-    rewrite of a registered stream; a no-op for any stream that isn't ours."""
-    global _STREAMS_ADD_PATCHED
-    if _STREAMS_ADD_PATCHED:
-        return
-    try:
-        from go2rtc_client import rest as _rest
-    except ImportError:
-        return
-    orig_add = _rest._StreamClient.add
-
-    async def _add(self, name, sources):
-        isapi = _ISAPI_STREAMS.get(name)
-        if isapi is not None:
-            if isinstance(sources, str):
-                sources = [sources]
-            # enforce our canonical set + order on every rewrite: HA writes
-            # [rtsp, ffmpeg#opus] (rtsp first, and the ffmpeg mirror loses
-            # the volume boost) - emit our mirror first so opus stays
-            # reachable for consumers that offer it (Alexa does, first)
-            rest = [s for s in sources if not s.startswith(("ffmpeg:", "isapi://"))]
-            sources = [_ffmpeg_source(name), *rest, isapi]
-        return await orig_add(self, name, sources)
-
-    _rest._StreamClient.add = _add
-    _STREAMS_ADD_PATCHED = True
-
-
-def forget_stream(runtime) -> None:
-    """drop the entry's isapi registration on unload - the wrapper keyed on
-    this identifier must not outlive the runtime that owns it."""
-    _ISAPI_STREAMS.pop(f"metzler_vdm10_{runtime.serial}_door_camera", None)
-
-
 def _door_rtsp_url(runtime) -> str:
     cfg = {**runtime.entry.data, **runtime.entry.options}
     user = quote(str(cfg.get(CONF_DOOR_USER, DEFAULT_DOOR_USER)), safe="")
@@ -133,7 +87,7 @@ async def async_configure(hass: HomeAssistant, runtime) -> None:
     """register the door stream on HA's go2rtc and enable preload.
 
     Fully best-effort: any failure (no go2rtc, unsupported scheme, API
-    error) is logged at debug and never affects the entry."""
+    error) is logged and never affects the entry."""
     try:
         from go2rtc_client.rest import Go2RtcRestClient
     except ImportError:
@@ -143,26 +97,28 @@ async def async_configure(hass: HomeAssistant, runtime) -> None:
     if go2rtc_cfg is None:
         _LOGGER.debug("go2rtc integration not set up - skipping stream setup")
         return
-    client = Go2RtcRestClient(go2rtc_cfg.session, go2rtc_cfg.url)
+    try:
+        client = Go2RtcRestClient(go2rtc_cfg.session, go2rtc_cfg.url)
+    except AttributeError:
+        # the go2rtc integration's runtime data shape is not a published
+        # contract - degrade quietly if a core release rearranges it
+        _LOGGER.debug("go2rtc runtime data shape unexpected - skipping stream setup")
+        return
     # get_camera_identifier: <platform_domain>_<entity unique_id>
     identifier = f"metzler_vdm10_{runtime.serial}_door_camera"
-    needs_isapi_retry = True
     try:
-        needs_isapi_retry = await _register_stream(hass, runtime, client, identifier, go2rtc_cfg)
+        await _register_stream(runtime, client, identifier)
     except Exception:
         # e.g. the managed process was still starting and the API refused -
-        # HA's lazy producer write then leaves the stream camera-only, so the
-        # retry is the only path that adds the backchannel later.
-        _LOGGER.warning("go2rtc stream setup failed - will retry for isapi", exc_info=True)
-    if needs_isapi_retry:
-        _schedule_isapi_retry(hass, runtime, client, identifier)
+        # HA's lazy producer write then leaves the stream camera-only.
+        _LOGGER.warning("go2rtc stream setup failed - stream stays camera-only", exc_info=True)
+        return
     await _apply_preload(hass, runtime, client, identifier)
 
 
 async def _list_schemes(client):
     """the entry reporting hass.data is set when its setup finishes, but the
-    managed process may still be a few seconds from listening - retry
-    briefly before falling back to the background isapi watcher."""
+    managed process may still be a few seconds from listening - retry briefly."""
     for attempt in range(_SCHEMES_RETRY_ATTEMPTS):
         try:
             return await client.schemes.list()
@@ -172,14 +128,12 @@ async def _list_schemes(client):
             await asyncio.sleep(1)
 
 
-async def _register_stream(hass, runtime, client, identifier, go2rtc_cfg) -> bool:
-    """write the canonical producer set on the stream.
+_SCHEMES_RETRY_ATTEMPTS = 10  # ~10s for the managed process to start listening
 
-    Returns True when the isapi module is absent and the background retry
-    should keep watching for it."""
+
+async def _register_stream(runtime, client, identifier: str) -> None:
+    """write the canonical producer set on the stream."""
     schemes = await _list_schemes(client)
-    if "isapi" not in schemes and await _respawn_for_isapi(hass, go2rtc_cfg, client):
-        schemes = await client.schemes.list()
     # Producer order selects the audio codec: go2rtc walks the list for
     # each consumer media and takes the first producer that can serve a
     # matching codec. ffmpeg-opus first means every WebRTC client (incl.
@@ -192,11 +146,7 @@ async def _register_stream(hass, runtime, client, identifier, go2rtc_cfg) -> boo
     isapi_ready = "isapi" in schemes
     if isapi_ready:
         producers.append(_isapi_url(runtime))
-        _patch_streams_add()
-        _ISAPI_STREAMS[identifier] = _isapi_url(runtime)
     # streams.add REPLACES the producer list - always write the full set.
-    # HA's own _update_stream_source then finds the rtsp url present and
-    # never rewrites, so the isapi producer survives later offers.
     streams = await client.streams.list()
     existing = streams.get(identifier)
     known = {p.url for p in existing.producers} if existing else set()
@@ -211,61 +161,15 @@ async def _register_stream(hass, runtime, client, identifier, go2rtc_cfg) -> boo
         await client.streams.add(identifier, producers)
     if not isapi_ready:
         _LOGGER.warning(
-            "go2rtc has no isapi module yet - talkback unavailable; "
-            "stream %s runs camera-only while a background retry watches "
-            "for the module (~60s).",
-            identifier,
+            "go2rtc has no isapi module - two-way audio (talkback) unavailable; "
+            "the HA-managed go2rtc does not load it. See the README for the "
+            "self-hosted go2rtc setup that enables talkback."
         )
-    return not isapi_ready
 
 
 def _redact(url: str) -> str:
     """log-safe url: strip credentials, keep scheme + host part"""
     return url.split("@", 1)[-1] if "@" in url else url.split(":", 1)[0]
-
-
-_SCHEMES_RETRY_ATTEMPTS = 10  # ~10s for the managed process to start listening
-_ISAPI_RECHECK_ATTEMPTS = 12  # ~60s total, covers a late watchdog respawn
-_ISAPI_RECHECK_INTERVAL = 5
-
-
-def _schedule_isapi_retry(hass: HomeAssistant, runtime, client, identifier: str) -> None:
-    """isapi was missing at configure time - the module can still land late
-    (watchdog respawn slower than our poll). Re-check once after the respawn
-    window and rewrite the stream with the full producer set if it showed
-    up; silent no-op otherwise."""
-
-    async def _recheck() -> None:
-        for _ in range(_ISAPI_RECHECK_ATTEMPTS):
-            await asyncio.sleep(_ISAPI_RECHECK_INTERVAL)
-            try:
-                if await _isapi_recheck_once(runtime, client, identifier):
-                    return
-            except Exception:
-                continue  # transient API error - keep watching within the window
-
-    hass.async_create_background_task(_recheck(), f"metzler_vdm10_isapi_recheck_{identifier}")
-
-
-async def _isapi_recheck_once(runtime, client, identifier: str) -> bool:
-    """one poll pass; True when watching can stop (isapi present or landed)."""
-    streams = await client.streams.list()
-    existing = streams.get(identifier)
-    known = {p.url for p in existing.producers} if existing else set()
-    if any(p.startswith("isapi://") for p in known):
-        return True  # already present - nothing to heal
-    if "isapi" not in await client.schemes.list():
-        return False
-    producers = [
-        _ffmpeg_source(identifier),
-        _door_rtsp_url(runtime),
-        _isapi_url(runtime),
-    ]
-    await client.streams.add(identifier, producers)
-    _patch_streams_add()
-    _ISAPI_STREAMS[identifier] = _isapi_url(runtime)
-    _LOGGER.info("go2rtc stream %s: isapi module appeared - talkback enabled", identifier)
-    return True
 
 
 async def _apply_preload(hass: HomeAssistant, runtime, client, identifier: str) -> None:
@@ -297,57 +201,6 @@ async def _wait_for_go2rtc(hass: HomeAssistant):
             return cfg
         await asyncio.sleep(_POLL_INTERVAL)
     return None
-
-
-async def _respawn_for_isapi(hass: HomeAssistant, go2rtc_cfg, client) -> bool:
-    """the HA-managed go2rtc started before this package imported, so our
-    _APP_MODULES patch missed its generated config. HA's watchdog respawns
-    the process via _start() which regenerates the yaml - killing it once
-    makes the patched module set (with isapi) land. Only ever targets the
-    HA-managed instance; a self-hosted url is left alone."""
-    if "11984" not in (go2rtc_cfg.url or ""):
-        return False
-    try:
-        from homeassistant.components.go2rtc import server as _g2s
-
-        if "isapi" not in _g2s._APP_MODULES:
-            return False  # patch did not land in this process - nothing to do
-        if not await hass.async_add_executor_job(_kill_go2rtc):
-            return False
-        for _ in range(15):  # watchdog respawn takes a few seconds
-            await asyncio.sleep(1)
-            try:
-                if "isapi" in await client.schemes.list():
-                    return True
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return False
-
-
-def _kill_go2rtc() -> bool:
-    """SIGTERM the HA-managed go2rtc process; the watchdog respawns it with
-    a regenerated config. Runs in the executor - /proc scans + kill block."""
-    pids = _go2rtc_pids()
-    for pid in pids:
-        os.kill(pid, 15)
-    return bool(pids)
-
-
-def _go2rtc_pids() -> list[int]:
-    out = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            argv = (entry / "cmdline").read_bytes().split(b"\0")
-            argv0 = argv[0].decode(errors="replace")
-            if argv0 == "go2rtc" or argv0.endswith("/go2rtc"):
-                out.append(int(entry.name))
-        except OSError:
-            pass
-    return out
 
 
 def _door_camera_entity_id(hass: HomeAssistant, runtime) -> str | None:
