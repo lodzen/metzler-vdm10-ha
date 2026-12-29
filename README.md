@@ -136,9 +136,13 @@ that enforces **muted-by-default** on the primary path. If the door rejects
 ISAPI audio while a SIP call is established, the fallback is the library's
 RTSP `Require: …backchannel` path (tracked as T032/T039 — hardware gate).
 
-> Runtime-registered streams do not survive a go2rtc restart — after one,
-> the stream degrades to the camera-only default until the integration is
-> reloaded. Upstream work to make multi-source cameras a first-class core
+> **Best-effort note.** Home Assistant rewrites the camera stream once per
+> boot on the first WebRTC offer (credential masking makes the dedupe miss
+> credentialed cameras it did not write itself), and a go2rtc restart drops
+> runtime-registered streams. The integration re-heals the stream over the
+> public go2rtc API once a minute, so both cases recover automatically —
+> but a view started in that window can have unboosted audio and no
+> talkback. Upstream work to make multi-source cameras a first-class core
 > concept is tracked in
 > [home-assistant/architecture#1573](https://github.com/home-assistant/architecture/discussions/1573).
 
