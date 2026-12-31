@@ -30,6 +30,11 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .const import (
@@ -77,6 +82,9 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
 
 PORT = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
 DISCOVER_TIMEOUT = 3.0
@@ -242,7 +250,7 @@ def _manual_schema(prefill: dict, ask_local_ip: bool = False) -> vol.Schema:
     fields = {
         vol.Required(CONF_REGISTRAR_HOST, default=prefill.get(CONF_REGISTRAR_HOST, "")): str,
         vol.Optional(CONF_USERNAME, default=prefill.get(CONF_USERNAME, "")): str,
-        vol.Required(CONF_PASSWORD, default=""): str,
+        vol.Required(CONF_PASSWORD, default=""): PASSWORD_SELECTOR,
         vol.Optional(CONF_DOOR_HOST, default=adv.get(CONF_DOOR_HOST, prefill.get(CONF_DOOR_HOST, ""))): str,
         vol.Optional(CONF_NAME, default=""): str,
     }
@@ -254,7 +262,7 @@ def _manual_schema(prefill: dict, ask_local_ip: bool = False) -> vol.Schema:
         vol.Optional(CONF_LISTEN_PORT, default=adv.get(CONF_LISTEN_PORT, DEFAULT_LISTEN_PORT)): PORT,
         vol.Optional(CONF_RTSP_PORT, default=adv.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT)): PORT,
         vol.Optional(CONF_DOOR_USER, default=adv.get(CONF_DOOR_USER, DEFAULT_DOOR_USER)): str,
-        vol.Optional(CONF_DOOR_PASSWORD, default=adv.get(CONF_DOOR_PASSWORD, "")): str,
+        vol.Optional(CONF_DOOR_PASSWORD, default=adv.get(CONF_DOOR_PASSWORD, "")): PASSWORD_SELECTOR,
         vol.Optional(CONF_PRELOAD_STREAM, default=adv.get(CONF_PRELOAD_STREAM, False)): bool,
     }
     if not ask_local_ip:
@@ -268,7 +276,7 @@ def _manual_schema(prefill: dict, ask_local_ip: bool = False) -> vol.Schema:
                         vol.Optional(CONF_SIP_HOST, default=""): str,
                         vol.Optional(CONF_SIP_PORT, default=DEFAULT_SIP_PORT): PORT,
                         vol.Optional(CONF_SIP_USER, default=""): str,
-                        vol.Optional(CONF_SIP_PASS, default=""): str,
+                        vol.Optional(CONF_SIP_PASS, default=""): PASSWORD_SELECTOR,
                         vol.Optional(CONF_SIP_TARGET, default=""): str,
                         vol.Optional(CONF_SIP_FROM, default="{name}"): str,
                         vol.Optional(CONF_SIP_NAMES, default=""): str,
@@ -286,7 +294,7 @@ def _manual_schema(prefill: dict, ask_local_ip: bool = False) -> vol.Schema:
                         vol.Optional(CONF_FRITZ_PORT, default=DEFAULT_FRITZ_PORT): PORT,
                         vol.Optional(CONF_FRITZ_DOMAIN, default=DEFAULT_FRITZ_DOMAIN): str,
                         vol.Optional(CONF_FRITZ_USER, default=""): str,
-                        vol.Optional(CONF_FRITZ_PASS, default=""): str,
+                        vol.Optional(CONF_FRITZ_PASS, default=""): PASSWORD_SELECTOR,
                         vol.Optional(CONF_FRITZ_TARGET, default=""): str,
                     }
                 ),
@@ -551,7 +559,7 @@ def _options_schema(flat: dict) -> vol.Schema:
         {
             vol.Required(CONF_REGISTRAR_HOST, default=flat.get(CONF_REGISTRAR_HOST, "")): str,
             vol.Optional(CONF_USERNAME, default=flat.get(CONF_USERNAME, "")): str,
-            vol.Required(CONF_PASSWORD, default=flat.get(CONF_PASSWORD, "")): str,
+            vol.Required(CONF_PASSWORD, default=flat.get(CONF_PASSWORD, "")): PASSWORD_SELECTOR,
             vol.Optional(CONF_DOOR_HOST, default=flat.get(CONF_DOOR_HOST, "")): str,
             vol.Optional(CONF_NAME, default=flat.get(CONF_NAME, "")): str,
             vol.Optional(CONF_ADVANCED): section(
@@ -565,7 +573,7 @@ def _options_schema(flat: dict) -> vol.Schema:
                         vol.Optional(CONF_LISTEN_PORT, default=flat.get(CONF_LISTEN_PORT, DEFAULT_LISTEN_PORT)): PORT,
                         vol.Optional(CONF_RTSP_PORT, default=flat.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT)): PORT,
                         vol.Optional(CONF_DOOR_USER, default=flat.get(CONF_DOOR_USER, DEFAULT_DOOR_USER)): str,
-                        vol.Optional(CONF_DOOR_PASSWORD, default=flat.get(CONF_DOOR_PASSWORD, "")): str,
+                        vol.Optional(CONF_DOOR_PASSWORD, default=flat.get(CONF_DOOR_PASSWORD, "")): PASSWORD_SELECTOR,
                         vol.Optional(CONF_PRELOAD_STREAM, default=flat.get(CONF_PRELOAD_STREAM, False)): bool,
                     }
                 ),
@@ -577,7 +585,7 @@ def _options_schema(flat: dict) -> vol.Schema:
                         vol.Optional(CONF_SIP_HOST, default=flat.get(CONF_SIP_HOST, "")): str,
                         vol.Optional(CONF_SIP_PORT, default=flat.get(CONF_SIP_PORT, DEFAULT_SIP_PORT)): PORT,
                         vol.Optional(CONF_SIP_USER, default=flat.get(CONF_SIP_USER, "")): str,
-                        vol.Optional(CONF_SIP_PASS, default=flat.get(CONF_SIP_PASS, "")): str,
+                        vol.Optional(CONF_SIP_PASS, default=flat.get(CONF_SIP_PASS, "")): PASSWORD_SELECTOR,
                         vol.Optional(CONF_SIP_TARGET, default=flat.get(CONF_SIP_TARGET, "")): str,
                         vol.Optional(CONF_SIP_FROM, default=flat.get(CONF_SIP_FROM, "{name}")): str,
                         vol.Optional(CONF_SIP_NAMES, default=flat.get(CONF_SIP_NAMES, "")): str,
@@ -595,7 +603,7 @@ def _options_schema(flat: dict) -> vol.Schema:
                         vol.Optional(CONF_FRITZ_PORT, default=flat.get(CONF_FRITZ_PORT, DEFAULT_FRITZ_PORT)): PORT,
                         vol.Optional(CONF_FRITZ_DOMAIN, default=flat.get(CONF_FRITZ_DOMAIN, DEFAULT_FRITZ_DOMAIN)): str,
                         vol.Optional(CONF_FRITZ_USER, default=flat.get(CONF_FRITZ_USER, "")): str,
-                        vol.Optional(CONF_FRITZ_PASS, default=flat.get(CONF_FRITZ_PASS, "")): str,
+                        vol.Optional(CONF_FRITZ_PASS, default=flat.get(CONF_FRITZ_PASS, "")): PASSWORD_SELECTOR,
                         vol.Optional(CONF_FRITZ_TARGET, default=flat.get(CONF_FRITZ_TARGET, "")): str,
                     }
                 ),

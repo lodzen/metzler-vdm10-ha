@@ -123,11 +123,14 @@ async def async_configure(hass: HomeAssistant, runtime) -> None:
             await _heal_once(hass, runtime, client, identifier, warn=first)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as err:
+            # log type/status only: the chained aiohttp error carries the
+            # request url, and the streams.add query parameters include the
+            # producer urls with the door password
             if first:
-                _LOGGER.warning("go2rtc stream setup failed - will keep retrying", exc_info=True)
+                _LOGGER.warning("go2rtc stream setup failed (%s) - will keep retrying", _safe_err(err))
             else:
-                _LOGGER.debug("go2rtc heal pass failed - will retry", exc_info=True)
+                _LOGGER.debug("go2rtc heal pass failed (%s) - will retry", _safe_err(err))
         first = False
         await asyncio.sleep(_HEAL_INTERVAL)
 
@@ -197,25 +200,38 @@ def _redact(url: str) -> str:
     return url.split("@", 1)[-1] if "@" in url else url.split(":", 1)[0]
 
 
+def _safe_err(err: Exception) -> str:
+    """log-safe exception description: type and status only, never the
+    message - aiohttp error messages embed the request url, whose query
+    parameters carry the producer urls incl. the door password"""
+    status = getattr(err, "status", None)
+    return f"{type(err).__name__} status={status}" if status else type(err).__name__
+
+
 async def _apply_preload(hass: HomeAssistant, runtime, client, identifier: str) -> None:
     """sync go2rtc preload with the ``preload_stream`` option (off by
     default): a hot stream costs a constant few Mbit/s from the door plus
     its encoder running 24/7. It goes through the camera prefs so it
     survives provider rebinds; the stored pref alone does not notify the
-    provider, so enable/disable directly too. Re-applied on every heal
-    pass because a go2rtc restart drops runtime preload registrations."""
+    provider, so enable directly too. Re-applied on every heal pass
+    because a go2rtc restart drops runtime preload registrations. When the
+    option is off nothing is touched, so a manual preload choice in the
+    camera dialog stays as the user set it."""
     want = bool({**runtime.entry.data, **runtime.entry.options}.get(CONF_PRELOAD_STREAM, False))
+    if not want:
+        # leave the camera preference and go2rtc preload alone: the user may
+        # have turned preload on manually in the camera dialog, and the
+        # option being off must not clobber that choice
+        return
     try:
         if entity_id := _door_camera_entity_id(hass, runtime):
             from homeassistant.components.camera import DATA_CAMERA_PREFS
 
-            await hass.data[DATA_CAMERA_PREFS].async_update(entity_id, preload_stream=want)
+            await hass.data[DATA_CAMERA_PREFS].async_update(entity_id, preload_stream=True)
         preloads = await client.preload.list()
-        if want and identifier not in preloads:
+        if identifier not in preloads:
             await client.preload.enable(identifier)
-        elif not want and identifier in preloads:
-            await client.preload.disable(identifier)
-        _LOGGER.debug("go2rtc stream %s configured (preload=%s)", identifier, want)
+        _LOGGER.debug("go2rtc stream %s configured (preload on)", identifier)
     except Exception:
         _LOGGER.debug("go2rtc preload setup failed", exc_info=True)
 

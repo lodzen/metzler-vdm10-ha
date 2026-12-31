@@ -87,8 +87,10 @@ async def test_registers_producers_and_preload(hass, runtime, monkeypatch):
     assert api.preloaded == [NAME]  # direct enable for this boot
 
 
-async def test_preload_off_by_default(hass, runtime, monkeypatch):
-    """preload is opt-in: without the option a leftover preload is disabled"""
+async def test_preload_untouched_when_option_off(hass, runtime, monkeypatch):
+    """with the option off the integration must not manage preload at all:
+    a manually enabled preload (camera dialog) stays on - nothing is
+    written, enabled or disabled in either direction"""
     api = _FakeApi(schemes={"rtsp", "ffmpeg"}, preloads={NAME})
     _rest_client(monkeypatch, api)
     hass.data["go2rtc"] = types.SimpleNamespace(url="http://localhost:11984", session=None)
@@ -96,11 +98,8 @@ async def test_preload_off_by_default(hass, runtime, monkeypatch):
 
     await _heal_once(hass, runtime, api, NAME)
     assert api.preloaded == []
-    assert api.disabled == [NAME]
-    from homeassistant.components.camera.prefs import get_dynamic_camera_stream_settings
-
-    prefs = await get_dynamic_camera_stream_settings(hass, "camera.vdm10_test_door_camera")
-    assert prefs.preload_stream is False
+    assert api.disabled == []  # the leftover/manual preload is NOT clobbered
+    assert NAME in await api.preload.list()
 
 
 async def test_stable_stream_is_not_rewritten(hass, runtime, monkeypatch):
@@ -223,3 +222,26 @@ async def test_configure_loop_swallows_failures_and_cancels(hass, runtime, monke
     task.cancel()
     await asyncio.sleep(0.05)
     assert task.done()
+
+
+def test_safe_err_never_leaks_credentials():
+    """the chained aiohttp error message embeds the request url whose query
+    params carry the producer urls incl. the door password - the log-safe
+    form must reduce to type (+status) only"""
+    from custom_components.metzler_vdm10.go2rtc import _safe_err
+
+    err = Exception("400, message='Bad Request', url='http://go2rtc/api/streams?src=rtsp://admin:doorsecret@door/'")
+    out = _safe_err(err)
+    assert "doorsecret" not in out
+    assert "rtsp" not in out
+    assert out == "Exception"
+
+
+def test_safe_err_includes_status_when_present():
+    from custom_components.metzler_vdm10.go2rtc import _safe_err
+
+    class _StatusError(Exception):
+        status = 400
+
+    err = _StatusError("anything with user:doorsecret@host")
+    assert _safe_err(err) == "_StatusError status=400"

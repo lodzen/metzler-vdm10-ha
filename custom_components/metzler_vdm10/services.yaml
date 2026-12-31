@@ -19,6 +19,5 @@ hangup_call:
 simulate_doorbell_press:
   name: Simulate doorbell press
   description: >-
-    Fires the doorbell event as if the physical button was pressed - sends the
-    Alexa DoorbellPress through the door camera endpoint. For testing the Alexa
-    announcement/video chain without walking to the door.
+    Fires the doorbell press event as if the physical button was pressed. For
+    testing automations and notifications without walking to the door.

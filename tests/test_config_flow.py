@@ -687,3 +687,35 @@ async def test_closed_flow_skips_remaining_probes(hass, socket_enabled):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.ABORT
     probe.assert_not_called()
+
+
+def _walk_schema(schema, out):
+    """flatten a vol.Schema tree (incl. sections) into {field_name: validator}"""
+    for key, validator in schema.schema.items():
+        name = getattr(key, "schema", key)
+        if hasattr(validator, "schema") and hasattr(validator.schema, "schema"):
+            _walk_schema(validator.schema, out)
+        else:
+            out[name] = validator
+    return out
+
+
+def test_password_fields_use_password_selector():
+    """all credential fields must render masked (frenck review): the door
+    password, the registrar password, sip and fritz passwords - in both
+    the setup and the options schema"""
+    from homeassistant.helpers.selector import TextSelector, TextSelectorType
+
+    from custom_components.metzler_vdm10.config_flow import _options_schema
+    from custom_components.metzler_vdm10.const import (
+        CONF_DOOR_PASSWORD,
+        CONF_FRITZ_PASS,
+        CONF_PASSWORD,
+        CONF_SIP_PASS,
+    )
+
+    flat = _walk_schema(_options_schema({}), {})
+    for field in (CONF_PASSWORD, CONF_DOOR_PASSWORD, CONF_SIP_PASS, CONF_FRITZ_PASS):
+        validator = flat.get(field)
+        assert isinstance(validator, TextSelector), f"{field} is not a TextSelector"
+        assert validator.config["type"] == TextSelectorType.PASSWORD, f"{field} is not masked"
